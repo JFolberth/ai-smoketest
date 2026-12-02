@@ -102,8 +102,11 @@ Multiple agents in one step:
 |---|---|---|---|
 | `project_endpoint` | yes | — | Foundry project endpoint URL, e.g. `https://<account>.services.ai.azure.com/api/projects/<project>`. |
 | `agent_name` | yes | — | Deployed hosted agent name. Comma-separate to run the catalog against multiple agents in a single step. |
+| `agent_version` | no | — | Concrete Foundry agent version to test. The action creates a version-pinned session for each agent. Omit to use the endpoint's configured version selector. |
 | `tests_file` | yes | — | Path to the smoke-tests JSON catalog, relative to the caller repository root. |
 | `timeout` | no | `120` | Per-request timeout in seconds (covers hosted-agent cold start). |
+
+`agent_version` must be a concrete version identifier returned by Foundry (not an alias such as `@latest`). When set, the runner creates a session with that version and supplies its `agent_session_id` on each Responses request; this does not change the version served by the agent's stable endpoint. The same version is used for every comma-separated agent name, so use separate action invocations to test different versions. Without `agent_version`, requests continue to follow the endpoint's version selector. See [Manage hosted agent sessions](https://learn.microsoft.com/azure/foundry/agents/how-to/manage-hosted-sessions#create-a-session-explicitly-advanced).
 
 ---
 
@@ -121,7 +124,7 @@ The calling job must, before this action runs:
 
 ### Permissions the runner identity needs
 
-The identity behind the bearer token (the app registration federated to your GitHub OIDC subject, the workflow's service principal, or whoever produced the `FOUNDRY_TOKEN`) needs **data-plane read/write on the target Foundry project** so it can call both `POST /agents/{name}/endpoint/protocols/openai/responses` (every test) and `POST /agents/{name}/endpoint/protocols/openai/conversations` (any test that uses `create_conversation_as`).
+The identity behind the bearer token (the app registration federated to your GitHub OIDC subject, the workflow's service principal, or whoever produced the `FOUNDRY_TOKEN`) needs **data-plane read/write on the target Foundry project** so it can call `POST /agents/{name}/endpoint/protocols/openai/responses` (every test), `POST /agents/{name}/endpoint/protocols/openai/conversations` (any test that uses `create_conversation_as`), and—when `agent_version` is set—`POST /agents/{name}/endpoint/sessions` to create the version-pinned session.
 
 The minimum built-in role that grants this is **`Azure AI User`** (role definition GUID `53ca6127-db72-4b80-b1b0-d745d6d5456d`). Grant it **at Foundry project scope** — narrower than the account or subscription, which keeps the smoke-test identity from touching unrelated projects.
 
