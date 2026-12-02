@@ -6,8 +6,10 @@ matcher types + smart-quote folding), and _ascii_fold.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 # Import from scripts/ without installing the package.
 _ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +26,58 @@ _SPEC.loader.exec_module(smoke_tests)
 extract_text = smoke_tests.extract_text
 check_assertions = smoke_tests.check_assertions
 _ascii_fold = smoke_tests._ascii_fold
+
+
+# ---- version-pinned sessions --------------------------------------------
+
+
+def test_create_agent_session_requests_concrete_version():
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.read.return_value = b'{"agent_session_id":"session-123"}'
+    with patch.object(smoke_tests.urllib.request, "urlopen", return_value=response) as urlopen:
+        session_id = smoke_tests.create_agent_session(
+            "https://example.test/api/projects/project",
+            "my-agent",
+            "7",
+            "token",
+            30,
+        )
+
+    request = urlopen.call_args.args[0]
+    assert request.full_url == (
+        "https://example.test/api/projects/project/agents/my-agent"
+        "/endpoint/sessions?api-version=v1"
+    )
+    assert request.get_header("Authorization") == "Bearer token"
+    assert json.loads(request.data) == {
+        "version_indicator": {"type": "version_ref", "agent_version": "7"},
+    }
+    assert session_id == "session-123"
+
+
+def test_post_response_binds_request_to_version_pinned_session():
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.status = 200
+    response.read.return_value = b'{"id":"response-123"}'
+    with patch.object(smoke_tests.urllib.request, "urlopen", return_value=response) as urlopen:
+        smoke_tests.post_response(
+            "https://example.test/api/projects/project",
+            "my-agent",
+            "token",
+            "hello",
+            None,
+            None,
+            30,
+            "session-123",
+        )
+
+    request = urlopen.call_args.args[0]
+    assert json.loads(request.data) == {
+        "input": "hello",
+        "agent_session_id": "session-123",
+    }
 
 
 # ---- _ascii_fold ---------------------------------------------------------

@@ -13,6 +13,10 @@ inputs:
   agent_name:
     description: 'Name of the deployed hosted agent to smoke-test. Comma-separated to run the catalog against multiple agents in one invocation (e.g. "agent-a,agent-b").'
     required: true
+  agent_version:
+    description: 'Optional concrete Foundry agent version to test. Omit to use the agent endpoint version selector.'
+    required: false
+    default: ''
   tests_file:
     description: 'Path to the smoke-tests JSON catalog, relative to the caller repository root (checked out by actions/checkout).'
     required: true
@@ -29,6 +33,7 @@ runs:
       env:
         PROJECT_ENDPOINT: ${{ inputs.project_endpoint }}
         AGENT_NAME: ${{ inputs.agent_name }}
+        AGENT_VERSION: ${{ inputs.agent_version }}
         TESTS_FILE: ${{ inputs.tests_file }}
         TIMEOUT: ${{ inputs.timeout }}
       run: |
@@ -50,8 +55,14 @@ runs:
           exit 2
         fi
 
+        version_args=()
+        if [[ -n "$AGENT_VERSION" ]]; then
+          version_args+=(--agent-version "$AGENT_VERSION")
+        fi
+
         python3 "${GITHUB_ACTION_PATH}/scripts/smoke-tests.py" \
           --project-endpoint "$PROJECT_ENDPOINT" \
           "${agent_args[@]}" \
+          "${version_args[@]}" \
           --tests-file "$TESTS_FILE" \
           --timeout "$TIMEOUT"

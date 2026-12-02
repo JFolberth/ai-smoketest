@@ -31,6 +31,7 @@ DATA_PLANE_SCOPE = "https://ai.azure.com/"
 # Pinned because the Responses endpoint is preview and breaking changes occur
 # without a stable redirect. Bump in lockstep with new hosted-agent releases.
 API_VERSION = "2025-11-15-preview"
+SESSION_API_VERSION = "v1"
 
 # Smart quotes -> ASCII so substring matches survive typographic rendering.
 _PUNCT_FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'})
@@ -79,7 +80,8 @@ def extract_text(payload: dict[str, Any]) -> str:
 
 def post_response(project_endpoint: str, agent_name: str, token: str, prompt: str,
                   previous_response_id: str | None, conversation_id: str | None,
-                  timeout: float) -> tuple[int, dict[str, Any], str]:
+                  timeout: float,
+                  agent_session_id: str | None = None) -> tuple[int, dict[str, Any], str]:
     # The Responses data-plane URL. Threading is either via
     # `previous_response_id` (chain by id) or `conversation` (bind to a
     # platform-managed conversation resource). Omit both for a fresh start.
@@ -92,6 +94,8 @@ def post_response(project_endpoint: str, agent_name: str, token: str, prompt: st
         body["previous_response_id"] = previous_response_id
     if conversation_id:
         body["conversation"] = conversation_id
+    if agent_session_id:
+        body["agent_session_id"] = agent_session_id
     req = urllib.request.Request(  # noqa: S310 - URL derived from controlled project_endpoint input
         url,
         data=json.dumps(body).encode("utf-8"),
@@ -148,6 +152,36 @@ def create_conversation(project_endpoint: str, agent_name: str, token: str,
     return cid
 
 
+def create_agent_session(project_endpoint: str, agent_name: str, agent_version: str,
+                         token: str, timeout: float) -> str:
+    """Create a session pinned to a concrete Foundry agent version."""
+    url = (
+        f"{project_endpoint.rstrip('/')}/agents/{agent_name}"
+        f"/endpoint/sessions?api-version={SESSION_API_VERSION}"
+    )
+    body = {
+        "version_indicator": {
+            "type": "version_ref",
+            "agent_version": agent_version,
+        },
+    }
+    req = urllib.request.Request(  # noqa: S310 - URL derived from controlled project_endpoint input
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - controlled URL
+        payload = json.loads(resp.read().decode("utf-8"))
+    session_id = payload.get("agent_session_id")
+    if not session_id:
+        raise RuntimeError(f"create agent session: response had no agent_session_id field: {payload!r}")
+    return session_id
+
+
 def check_assertions(text: str, assertions: dict[str, Any]) -> list[str]:
     """Return a list of human-readable failure reasons (empty = pass)."""
     # Returns a list (not bool) so a single test that fails multiple
@@ -180,15 +214,29 @@ def check_assertions(text: str, assertions: dict[str, Any]) -> list[str]:
 
 
 def run_agent(project_endpoint: str, agent_name: str, tests: list[dict[str, Any]],
-              token: str, timeout: float) -> tuple[int, int]:
+              token: str, timeout: float,
+              agent_version: str | None = None) -> tuple[int, int]:
     """Run all tests against one agent. Returns (passed, total)."""
-    print(f"\n--- Agent: {agent_name} ---")
+    version_label = f" (version {agent_version})" if agent_version else ""
+    print(f"\n--- Agent: {agent_name}{version_label} ---")
     # response_ids and conversations are reset per agent so the same key used
     # by two agents doesn't cross-contaminate — each agent has its own
     # server-side conversation and sandbox.
     response_ids: dict[str, str] = {}
     conversations: dict[str, str] = {}
     passed = 0
+    agent_session_id = None
+    if agent_version:
+        try:
+            agent_session_id = create_agent_session(
+                project_endpoint, agent_name, agent_version, token, timeout,
+            )
+        except urllib.error.HTTPError as e:
+            preview = e.read().decode("utf-8", errors="replace")[:300].replace("\n", " ")
+            print(f"  FAIL  version session HTTP {e.code} — {preview}")
+            print(f"  → 0/{len(tests)} passed for {agent_name}")
+            return 0, len(tests)
+
     for test in tests:
         tid = test["id"]
 
@@ -230,6 +278,7 @@ def run_agent(project_endpoint: str, agent_name: str, tests: list[dict[str, Any]
 
         status, payload, raw = post_response(
             project_endpoint, agent_name, token, prompt, prev_id, conv_id, timeout,
+            agent_session_id,
         )
 
         # Status assertion (default 200). A test can override with
@@ -287,6 +336,8 @@ def main() -> int:
     # against multiple agents in one invocation.
     parser.add_argument("--agent-name", required=True, action="append", dest="agent_names",
                         help="Agent name to test. Repeat to test multiple agents.")
+    parser.add_argument("--agent-version",
+                        help="Concrete Foundry agent version to test; omit to use the endpoint's version selector.")
     parser.add_argument("--tests-file", default=str(default_tests),
                         help=f"Path to test catalog JSON (default: {default_tests}).")
     # 120s default covers cold-start of the hosted agent micro-VM; subsequent
@@ -319,12 +370,15 @@ def main() -> int:
     print(f"Project endpoint : {args.project_endpoint}")
     print(f"Tests            : {len(tests)} from {tests_path.name}")
     print(f"Agents           : {', '.join(args.agent_names)}")
+    print(f"Agent version    : {args.agent_version or 'endpoint selector'}")
     print(f"Per-req timeout  : {args.timeout}s")
 
     total_passed = 0
     total = 0
     for agent in args.agent_names:
-        p, t = run_agent(args.project_endpoint, agent, tests, token, args.timeout)
+        p, t = run_agent(
+            args.project_endpoint, agent, tests, token, args.timeout, args.agent_version,
+        )
         total_passed += p
         total += t
 
